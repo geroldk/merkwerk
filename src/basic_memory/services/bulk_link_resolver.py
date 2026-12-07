@@ -15,6 +15,7 @@ from basic_memory.repository.entity_repository import EntityRepository, file_pat
 from basic_memory.repository.project_repository import ProjectRepository
 from basic_memory.services.link_resolver import normalize_link_text
 from basic_memory.utils import (
+    build_legacy_workspace_permalink_candidates,
     build_permalink_candidates_after_file_paths,
     build_permalink_resolution_candidates,
     generate_permalink,
@@ -226,6 +227,16 @@ class ProjectEntityIdentityIndex:
             alias_match = self.by_file_path_alias.get(file_path_alias(path_with_md))
             if alias_match is not None:
                 return StrictProjectLinkMatch(alias_match)
+
+        # The last exact reading, as LinkResolver has it: the `personal/<project>/…` forms of
+        # notes the Cloud personal workspace wrote. Only a miss can turn into a hit.
+        if not ambiguous_title:
+            for candidate_permalink in build_legacy_workspace_permalink_candidates(
+                identifier, self.project.permalink, workspace_permalink=workspace_permalink
+            ):
+                entity = self.by_permalink.get(candidate_permalink)
+                if entity is not None:
+                    return StrictProjectLinkMatch(entity)
 
         return StrictProjectLinkMatch(entity=None, ambiguous=ambiguous_title)
 

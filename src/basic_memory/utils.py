@@ -413,6 +413,12 @@ def own_project_remainder(
     return None
 
 
+# The workspace slug that notes carry when the Cloud personal workspace wrote their
+# permalinks (`personal/main/tasks/x`). A local install has no workspace context, yet
+# those rows keep the prefix until a person rewrites the note.
+LEGACY_CLOUD_WORKSPACE = "personal"
+
+
 def has_non_markdown_file_extension(path: str) -> bool:
     """Return whether a path ends in a real file extension that is not Markdown.
 
@@ -622,6 +628,55 @@ def build_permalink_candidates_after_file_paths(
             for spelling in spellings
         )
     return [candidate for candidate in dict.fromkeys(routed) if candidate not in spellings]
+
+
+def build_legacy_workspace_permalink_candidates(
+    identifier: Union[Path, str, PathLike],
+    project_permalink: Optional[str],
+    *,
+    workspace_permalink: Optional[str] = None,
+) -> list[str]:
+    """Return the `personal/<project>/…` forms of a project-relative identifier.
+
+    A workspace-less install still holds notes whose permalinks were written under the
+    Cloud personal workspace. Their stored permalink is the complete form, and no spelling
+    below it equals that row, so a short identifier never reaches such a note.
+
+    Every resolver tries this list last: after its exact permalinks, titles, file paths and
+    file-path aliases, and never for a title several notes share (#1148). Only a miss can
+    turn into a hit this way. The list is empty when:
+    - a workspace is set, which routes as it always did;
+    - the identifier names the project or already starts with its prefix: the reading
+      below the prefix, which is tried next, supplies the form after its own exact lookups
+      (#1629);
+    - the project is called like the workspace, because `personal/personal/x` is then the
+      permalink of a folder note (#2024).
+    """
+    if workspace_permalink or not project_permalink:
+        return []
+    exact_path = normalize_project_reference(str(identifier)).strip("/")
+    normalized_project = generate_permalink(project_permalink)
+    if (
+        not exact_path
+        or normalized_project == LEGACY_CLOUD_WORKSPACE
+        or own_project_remainder(exact_path, project_permalink) is not None
+        or generate_permalink(exact_path) == normalized_project
+    ):
+        return []
+    spellings = (
+        _file_suffixed_permalink_spellings(exact_path)
+        if has_non_markdown_file_extension(exact_path)
+        else list(dict.fromkeys([exact_path, generate_permalink(exact_path).strip("/")]))
+    )
+    forms = (
+        build_qualified_permalink_reference(
+            normalized_project, spelling, workspace_permalink=LEGACY_CLOUD_WORKSPACE
+        )
+        for spelling in spellings
+        if spelling
+    )
+    # An identifier that is complete as written is among the first candidates already.
+    return [form for form in dict.fromkeys(forms) if form not in spellings]
 
 
 def setup_logging(

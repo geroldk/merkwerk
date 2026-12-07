@@ -3,6 +3,7 @@
 import pytest
 
 from basic_memory.utils import (
+    build_legacy_workspace_permalink_candidates,
     build_permalink_candidates_after_file_paths,
     build_permalink_resolution_candidates,
     own_project_remainder,
@@ -208,6 +209,70 @@ def test_identifiers_without_a_file_suffix_get_no_candidates_after_file_paths(id
             == []
         )
     assert build_permalink_candidates_after_file_paths("threads/fix.py", None) == []
+
+
+@pytest.mark.parametrize(
+    "identifier,expected",
+    [
+        ("tasks/bug-fix", ["personal/main/tasks/bug-fix"]),
+        ("threads/fixnodot", ["personal/main/threads/fixnodot"]),
+        ("threads/fix.py", ["personal/main/threads/fix.py"]),
+        ("notes/plan.md", ["personal/main/notes/plan.md", "personal/main/notes/plan"]),
+        ("Release 2.0", ["personal/main/Release 2.0", "personal/main/release-2.0"]),
+        (
+            "Threads/Fix in tax_costs.py",
+            [
+                "personal/main/Threads/Fix in tax_costs.py",
+                "personal/main/threads/fix-in-tax-costs.py",
+            ],
+        ),
+        # Qualified by the project, or complete already: the reading below the prefix, tried
+        # next, supplies the form after its own exact lookups (#1629, #1148).
+        ("main/tasks/bug-fix", []),
+        ("main::tasks/bug-fix", []),
+        ("Main/Tasks/Bug fix", []),
+        ("main/notes/foo.txt", []),
+        ("personal/main/tasks/bug-fix", []),
+        # The project's own name names the project, not a note inside it.
+        ("main", []),
+        ("Main/", []),
+        ("", []),
+        ("/", []),
+    ],
+)
+def test_old_workspace_forms_of_a_project_relative_identifier(identifier, expected):
+    """Rows the Cloud personal workspace wrote keep `personal/<project>/…`."""
+    assert build_legacy_workspace_permalink_candidates(identifier, "main") == expected
+
+
+def test_old_workspace_forms_are_empty_where_they_would_mislead():
+    # A set workspace routes as before.
+    assert (
+        build_legacy_workspace_permalink_candidates(
+            "tasks/x", "main", workspace_permalink="personal"
+        )
+        == []
+    )
+    # Nothing to qualify without a project.
+    assert build_legacy_workspace_permalink_candidates("tasks/x", None) == []
+    # A project called like the workspace: `personal/personal/tasks/x` is a folder note (#2024).
+    assert build_legacy_workspace_permalink_candidates("tasks/x", "personal") == []
+    assert build_legacy_workspace_permalink_candidates("tasks/x", "Personal") == []
+    # Another project's own name gets its own prefix, not `main`'s.
+    assert build_legacy_workspace_permalink_candidates("tasks/x", "Main Project") == [
+        "personal/main-project/tasks/x"
+    ]
+
+
+def test_the_lists_before_the_last_step_never_gain_the_old_workspace_form():
+    """`bm_write` picks the owner of a path from the first list, the readings try the second
+    after their file paths; only the last step carries the old workspace form."""
+    for identifier in ("tasks/x", "tasks/Bug fix.md", "main/tasks/x", "notes/foo.txt"):
+        for candidate in [
+            *build_permalink_resolution_candidates(identifier, "main"),
+            *build_permalink_candidates_after_file_paths(identifier, "main"),
+        ]:
+            assert not candidate.startswith("personal/")
 
 
 def test_own_project_remainder_strips_every_routing_spelling():
