@@ -70,17 +70,38 @@ class GitSyncService:
     async def recover(self) -> None:
         record = await asyncio.to_thread(self.records.load)
         if isinstance(record.attempt, SyncRunning):
-            await self.save(
-                record.model_copy(
-                    update={
-                        "attempt": SyncFailed(
-                            attempt_id=record.attempt.attempt_id,
-                            started_at=record.attempt.started_at,
-                            finished_at=datetime.now(UTC),
-                            reason="interrupted",
-                        )
-                    }
-                )
+            record = record.model_copy(
+                update={
+                    "attempt": SyncFailed(
+                        attempt_id=record.attempt.attempt_id,
+                        started_at=record.attempt.started_at,
+                        finished_at=datetime.now(UTC),
+                        reason="interrupted",
+                    )
+                }
+            )
+            await self.save(record)
+        # Nothing of this process reads an incoming ref yet, and earlier versions never
+        # removed them, so one ref per sync attempt may be waiting here.
+        await self._drop_incoming(record)
+
+    async def _drop_incoming(self, record: GitSyncRecord) -> None:
+        """Remove the incoming refs of finished attempts; keep the one an open history needs."""
+        repository = self.runtime.pipeline.repository
+        try:
+            removed = await asyncio.to_thread(
+                repository.remove_incoming_refs, record.observed_remote_commit
+            )
+        except (GitPublicationError, subprocess.SubprocessError, OSError) as error:
+            # Trigger: Git refuses, or one of its calls hits the 30 s timeout.
+            # Why: an unused ref is residue, and raising here would turn a finished sync
+            #   (or a start) into a failure.
+            # Outcome: a warning; the refs stay for the next attempt.
+            logger.warning("Git incoming ref cleanup failed in {}: {}", repository.path.name, error)
+            return
+        if removed:
+            logger.info(
+                "Git sync removed {} unused incoming ref(s) in {}", removed, repository.path.name
             )
 
     async def save(self, record: GitSyncRecord) -> None:
@@ -365,6 +386,7 @@ class GitSyncService:
                 # The ordinary worker re-reads canonical main, never incoming refs.
                 self.runtime.worker.notify()
             await self.save(record)
+            await self._drop_incoming(record)
             if refused is not None:
                 raise refused
             return await self.status()
