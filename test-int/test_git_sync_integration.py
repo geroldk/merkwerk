@@ -712,3 +712,43 @@ async def test_a_failed_cleanup_does_not_fail_the_attempt(host_setup, sync_peer,
 
         assert status.last_attempt.outcome == "pulled"
         assert len(incoming_refs(host_setup.repository)) == 1
+
+
+@pytest.mark.asyncio
+async def test_start_without_a_matching_peer_keeps_the_ref_of_a_stored_observation(
+    host_setup, sync_peer
+):
+    """An open divergence stays reachable when the peer address changes before a restart."""
+    from basic_memory.api.app import app
+
+    project = host_setup.project.external_id
+    async with app.router.lifespan_context(app):
+        service = runtime(project).sync
+        peer_tip = publish(sync_peer, {"peer.md": note("Peer")})
+        publish(host_setup.repository, {"local.md": note("Local")})
+        assert (await service.synchronize()).last_attempt.outcome == "diverged"
+        assert list(incoming_refs(host_setup.repository).values()) == [peer_tip]
+        sync_file = host_setup.repository.path / "bm-sync.json"
+        stored = sync_file.read_text()
+        # The same file under another peer fingerprint: load() starts fresh.
+        sync_file.write_text(stored.replace(service.records.fingerprint, "0" * 64))
+
+        await service.recover()
+
+        assert list(incoming_refs(host_setup.repository).values()) == [peer_tip]
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_stored_observation_does_not_fail_the_start(host_setup, sync_peer):
+    from basic_memory.api.app import app
+
+    project = host_setup.project.external_id
+    async with app.router.lifespan_context(app):
+        service = runtime(project).sync
+        repository = service.runtime.pipeline.repository
+
+        def malformed(keep_commit):
+            raise ValueError("not a commit id")
+
+        repository.remove_incoming_refs = malformed
+        await service.recover()

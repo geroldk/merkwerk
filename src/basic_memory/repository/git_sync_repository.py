@@ -77,6 +77,14 @@ class GitSyncRepository:
                 return record
         return GitSyncRecord(project_id=self.project_id, peer_fingerprint=self.fingerprint)
 
+    def stored_observation(self) -> str | None:
+        """The observed remote commit on disk, whichever peer address recorded it."""
+        # `load` ran first and refused a symlink.
+        if not self.path.exists():
+            return None
+        record = GitSyncRecord.model_validate_json(self.path.read_bytes())
+        return record.observed_remote_commit if record.project_id == self.project_id else None
+
     def save(self, record: GitSyncRecord) -> None:
         if self.path.is_symlink():
             raise ValueError("Sync metadata must not use a symlink")

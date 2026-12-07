@@ -69,6 +69,9 @@ class GitSyncService:
 
     async def recover(self) -> None:
         record = await asyncio.to_thread(self.records.load)
+        # An observation recorded for another peer address still names a commit that a
+        # returning peer brings back into play, so its ref survives a changed or removed peer.
+        stored_observation = await asyncio.to_thread(self.records.stored_observation)
         if isinstance(record.attempt, SyncRunning):
             record = record.model_copy(
                 update={
@@ -83,17 +86,21 @@ class GitSyncService:
             await self.save(record)
         # Nothing of this process reads an incoming ref yet, and earlier versions never
         # removed them, so one ref per sync attempt may be waiting here.
-        await self._drop_incoming(record)
+        await self._drop_incoming(record, also_keep=stored_observation)
 
-    async def _drop_incoming(self, record: GitSyncRecord) -> None:
+    async def _drop_incoming(self, record: GitSyncRecord, *, also_keep: str | None = None) -> None:
         """Remove the incoming refs of finished attempts; keep the one an open history needs."""
         repository = self.runtime.pipeline.repository
         try:
-            removed = await asyncio.to_thread(
-                repository.remove_incoming_refs, record.observed_remote_commit
+            removed = await settle_git_operation(
+                partial(
+                    repository.remove_incoming_refs,
+                    record.observed_remote_commit or also_keep,
+                )
             )
-        except (GitPublicationError, subprocess.SubprocessError, OSError) as error:
-            # Trigger: Git refuses, or one of its calls hits the 30 s timeout.
+        except (GitPublicationError, subprocess.SubprocessError, OSError, ValueError) as error:
+            # Trigger: Git refuses, one of its calls hits the 30 s timeout, or a ref name or
+            #   the stored observation is not what the cleanup can handle.
             # Why: an unused ref is residue, and raising here would turn a finished sync
             #   (or a start) into a failure.
             # Outcome: a warning; the refs stay for the next attempt.

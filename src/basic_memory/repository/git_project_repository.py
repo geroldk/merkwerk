@@ -628,7 +628,7 @@ class GitProjectRepository:
         """
         refs = self._git(
             "for-each-ref", "--format=%(refname) %(objectname)", "refs/bm/incoming/"
-        ).decode("ascii")
+        ).decode()
         found = sorted(line.split() for line in refs.splitlines())
         retained: str | None = None
         if keep_commit is not None:
@@ -644,8 +644,9 @@ class GitProjectRepository:
             if reference != retained
         )
         if commands:
-            # One transaction: all of them go, or none if a ref moved meanwhile.
-            self._git("update-ref", "--stdin", input_bytes=commands.encode("ascii"))
+            # One transaction: all of them go, or none if a ref moved meanwhile. `--no-deref`
+            # deletes a symbolic ref itself, never the branch it points to.
+            self._git("update-ref", "--no-deref", "--stdin", input_bytes=commands.encode())
         return sum(1 for reference, _ in found if reference != retained)
 
     def _read_snapshot(self, commit_id: str) -> GitSnapshot:

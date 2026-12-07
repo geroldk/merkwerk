@@ -340,3 +340,21 @@ def test_incoming_ref_cleanup_refuses_a_malformed_observed_tip(tmp_path):
     local = GitProjectRepository.create(tmp_path / "local.git")
     with pytest.raises(ValueError, match="SHA-1"):
         local.remove_incoming_refs("main")
+
+
+def test_a_symbolic_incoming_ref_is_removed_without_touching_main(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    tip = local.head()
+    git("--git-dir", str(local.path), "symbolic-ref", "refs/bm/incoming/alias", "refs/heads/main")
+
+    assert local.remove_incoming_refs(None) == 1
+    assert local.head() == tip
+    assert incoming_refs(local) == {}
+
+
+def test_a_non_ascii_incoming_ref_name_is_removed(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    git("--git-dir", str(local.path), "update-ref", "refs/bm/incoming/ä", local.head())
+
+    assert local.remove_incoming_refs(None) == 1
+    assert incoming_refs(local) == {}
