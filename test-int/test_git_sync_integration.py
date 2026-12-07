@@ -629,3 +629,86 @@ async def test_foreign_local_note_uuid_is_rejected_before_publication(
         assert result.last_attempt.kind == "failed"
         assert result.last_attempt.reason == "invalid_incoming"
         assert host_setup.repository.head() == base
+
+
+def incoming_refs(repository):
+    out = git(
+        "--git-dir",
+        repository.path,
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/bm/incoming/",
+    ).decode()
+    return dict(line.split() for line in out.splitlines())
+
+
+@pytest.mark.asyncio
+async def test_finished_attempts_leave_no_incoming_ref_but_an_open_history_keeps_one(
+    host_setup, sync_peer
+):
+    """A pull, a push and an equal pass publish what they fetched; a diverged tip stays named."""
+    from basic_memory.api.app import app
+
+    project = host_setup.project.external_id
+    async with app.router.lifespan_context(app):
+        service = runtime(project).sync
+        publish(sync_peer, {"peer-one.md": note("PeerOne")})
+        assert (await service.synchronize()).last_attempt.outcome == "pulled"
+        assert incoming_refs(host_setup.repository) == {}
+        publish(host_setup.repository, {"local-one.md": note("LocalOne")})
+        assert (await service.synchronize()).last_attempt.outcome == "pushed"
+        assert (await service.synchronize()).last_attempt.outcome == "equal"
+        assert incoming_refs(host_setup.repository) == {}
+
+        peer_tip = publish(sync_peer, {"peer-two.md": note("PeerTwo")})
+        publish(host_setup.repository, {"local-two.md": note("LocalTwo")})
+        for _ in range(3):
+            diverged = await service.synchronize()
+            assert diverged.last_attempt.outcome == "diverged"
+            # One attempt per run, yet only the ref of the observed tip survives.
+            assert list(incoming_refs(host_setup.repository).values()) == [peer_tip]
+        assert diverged.relationship == "diverged"
+
+
+@pytest.mark.asyncio
+async def test_start_removes_incoming_refs_that_earlier_versions_left(host_setup, sync_peer):
+    """One ref per attempt piled up before; the start clears them in one go."""
+    from basic_memory.api.app import app
+
+    project = host_setup.project.external_id
+    tip = host_setup.repository.head()
+    for _ in range(5):
+        git(
+            "--git-dir",
+            host_setup.repository.path,
+            "update-ref",
+            f"refs/bm/incoming/{uuid4()}",
+            tip,
+        )
+    assert len(incoming_refs(host_setup.repository)) == 5
+
+    async with app.router.lifespan_context(app):
+        assert incoming_refs(host_setup.repository) == {}
+        assert runtime(project).sync.remote is not None
+    assert host_setup.repository.head() == tip
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_does_not_fail_the_attempt(host_setup, sync_peer, monkeypatch):
+    from basic_memory.api.app import app
+    from basic_memory.repository.git_project_repository import GitPublicationError
+
+    project = host_setup.project.external_id
+    async with app.router.lifespan_context(app):
+        service = runtime(project).sync
+        repository = service.runtime.pipeline.repository
+
+        def refuse(keep_commit):
+            raise GitPublicationError("Git is busy")
+
+        monkeypatch.setattr(repository, "remove_incoming_refs", refuse)
+        publish(sync_peer, {"peer.md": note("Peer")})
+        status = await service.synchronize()
+
+        assert status.last_attempt.outcome == "pulled"
+        assert len(incoming_refs(host_setup.repository)) == 1

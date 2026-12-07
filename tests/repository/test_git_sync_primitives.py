@@ -262,3 +262,81 @@ async def test_note_ownership_refuses_only_real_duplicates(test_project, session
         await check({"twin.md": twin})
     assert f"{twin} (owned by project '{test_project.name}'" in str(refused.value)
     assert "incoming for project 'target'" in str(refused.value)
+
+
+def incoming_refs(repository) -> dict[str, str]:
+    out = git(
+        "--git-dir",
+        str(repository.path),
+        "for-each-ref",
+        "--format=%(refname) %(objectname)",
+        "refs/bm/incoming/",
+    ).decode()
+    return dict(line.split() for line in out.splitlines())
+
+
+def test_incoming_refs_go_once_their_commit_is_published(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    peer = clone(local, tmp_path / "peer.git")
+    two = publish(peer, "two")
+    attempt = uuid4()
+    assert local.fetch_published(str(peer.path), attempt) == two
+    local.publish_incoming(attempt, two, local.head())
+    assert incoming_refs(local) == {f"refs/bm/incoming/{attempt}": two}
+
+    # Main holds the commit now, so the observed tip needs no ref of its own.
+    assert local.remove_incoming_refs(two) == 1
+    assert incoming_refs(local) == {}
+    assert local.head() == two
+    assert local.remove_incoming_refs(two) == 0
+    assert local.remove_incoming_refs(None) == 0
+
+
+def test_an_unpublished_remote_tip_keeps_exactly_one_incoming_ref(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    peer = clone(local, tmp_path / "peer.git")
+    other = publish(peer, "peer")
+    for _ in range(3):
+        assert local.fetch_published(str(peer.path), uuid4()) == other
+    local_tip = publish(local, "local")
+    refs = incoming_refs(local)
+    assert len(refs) == 3 and set(refs.values()) == {other}
+
+    # The diverged peer tip is observed but not in main: one ref keeps it, the rest go.
+    assert local.remove_incoming_refs(other) == 2
+    assert list(incoming_refs(local)) == [min(refs)]
+    assert local.remove_incoming_refs(other) == 0
+    assert local.relationship(local_tip, other) == "diverged"
+    assert local.read_snapshot(other).commit_id == other
+
+    # Nothing observed: nothing to keep.
+    assert local.remove_incoming_refs(None) == 1
+    assert incoming_refs(local) == {}
+
+
+def test_incoming_ref_cleanup_leaves_every_other_ref_alone(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    peer = clone(local, tmp_path / "peer.git")
+    other = publish(peer, "peer")
+    local.fetch_published(str(peer.path), uuid4())
+    base = local.snapshot()
+    prepared = local.prepare(
+        transaction_id=uuid4(),
+        base_commit=base.commit_id,
+        files={"draft.md": "draft"},
+        note_ids={"draft.md": uuid4()},
+    )
+    before = git("--git-dir", str(local.path), "for-each-ref", "--format=%(refname) %(objectname)")
+    kept = [line for line in before.decode().splitlines() if "/incoming/" not in line]
+
+    assert local.remove_incoming_refs(None) == 1
+    after = git("--git-dir", str(local.path), "for-each-ref", "--format=%(refname) %(objectname)")
+    assert after.decode().splitlines() == kept
+    assert prepared.candidate_ref in after.decode()
+    assert local.head() == base.commit_id and other not in after.decode()
+
+
+def test_incoming_ref_cleanup_refuses_a_malformed_observed_tip(tmp_path):
+    local = GitProjectRepository.create(tmp_path / "local.git")
+    with pytest.raises(ValueError, match="SHA-1"):
+        local.remove_incoming_refs("main")
