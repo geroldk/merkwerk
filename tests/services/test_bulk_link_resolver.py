@@ -728,3 +728,113 @@ async def test_bulk_resolution_strips_workspace_and_project_prefixes(
 
     resolved = results[RelationTargetRequest(link_text)]
     assert resolved is not None and resolved.id == image.id
+
+
+def old_workspace_entities(project: Project) -> dict[str, Entity]:
+    """Notes the Cloud personal workspace wrote, a current note, and a shared title."""
+    now = datetime.now(timezone.utc)
+    rows = {
+        "old": ("Bug fix", "projekte/Bug fix.md", f"personal/{project.permalink}/tasks/bug-fix"),
+        "old suffixed": (
+            "Fix tax_costs",
+            "archive/Fix.py.md",
+            f"personal/{project.permalink}/threads/fix.py",
+        ),
+        "current": ("Current", "tasks/Current.md", f"{project.permalink}/tasks/x"),
+        "old beside current": (
+            "Old",
+            "archive/Old.md",
+            f"personal/{project.permalink}/tasks/x",
+        ),
+        "duplicate owning the old form": (
+            "tasks/dup",
+            "archive/one.md",
+            f"personal/{project.permalink}/tasks/dup",
+        ),
+        "duplicate": ("tasks/dup", "archive/two.md", f"{project.permalink}/archive/two"),
+    }
+    return {
+        name: Entity(
+            title=title,
+            note_type="note",
+            content_type="text/markdown",
+            file_path=file_path,
+            permalink=permalink,
+            external_id=f"00000000-0000-4000-8000-00000000010{number}",
+            created_at=now,
+            updated_at=now,
+            project_id=project.id,
+        )
+        for number, (name, (title, file_path, permalink)) in enumerate(rows.items())
+    }
+
+
+@pytest.mark.parametrize("include_project", [True, False])
+def test_project_entity_index_reaches_old_workspace_rows_after_the_current_forms(
+    test_project: Project, include_project: bool
+) -> None:
+    """A workspace-less host finds `personal/<project>/…` last; titles stay guarded (#1148)."""
+    entities = old_workspace_entities(test_project)
+    index = ProjectEntityIdentityIndex.from_entities(test_project, list(entities.values()))
+
+    def resolve(identifier: str, workspace: str | None = None):
+        return index.resolve_strict(
+            identifier, include_project_permalinks=include_project, workspace_permalink=workspace
+        )
+
+    assert resolve("tasks/bug-fix").entity is entities["old"]
+    assert resolve(f"{test_project.permalink}/tasks/bug-fix").entity is entities["old"]
+    assert resolve("threads/fix.py").entity is entities["old suffixed"]
+    assert resolve(f"{test_project.permalink}/threads/fix.py").entity is entities["old suffixed"]
+    # Both forms exist: the one the first candidates name wins when it is stored that way.
+    if include_project:
+        assert resolve("tasks/x").entity is entities["current"]
+    # Two notes share the title, one owns the old form: ambiguous, never a silent pick.
+    shared = resolve("tasks/dup")
+    assert shared.entity is None and shared.ambiguous
+    # A set workspace routes as it always did.
+    assert resolve("tasks/bug-fix", "team-paul").entity is None
+
+
+@pytest.mark.asyncio
+async def test_bulk_and_regular_resolution_agree_on_old_workspace_rows(
+    entity_repository: EntityRepository,
+    search_service,
+    session_maker,
+    app_config: BasicMemoryConfig,
+    test_project: Project,
+) -> None:
+    entities = old_workspace_entities(test_project)
+    async with db.scoped_session(session_maker) as session:
+        for name, entity in list(entities.items()):
+            entities[name] = await entity_repository.add(session, entity)
+    expected = {
+        "tasks/bug-fix": "old",
+        f"{test_project.permalink}/tasks/bug-fix": "old",
+        "threads/fix.py": "old suffixed",
+        "tasks/dup": None,
+        "tasks/nothing-here": None,
+    }
+    regular_resolver = LinkResolver(entity_repository, search_service, session_maker, app_config)
+
+    async with db.scoped_session(session_maker) as session:
+        bulk_results = await BulkLinkResolver(
+            entity_repository, app_config
+        ).resolve_relation_targets(
+            [RelationTargetRequest(link_text) for link_text in expected], session=session
+        )
+        for link_text, name in expected.items():
+            bulk = bulk_results[RelationTargetRequest(link_text)]
+            if link_text == "tasks/dup":
+                assert bulk is None
+                with pytest.raises(AmbiguousIdentifierError):
+                    await regular_resolver.resolve_link(link_text, strict=True, session=session)
+                continue
+            regular = await regular_resolver.resolve_link(
+                link_text, strict=True, load_relations=False, session=session
+            )
+            if name is None:
+                assert bulk is None and regular is None, link_text
+                continue
+            assert regular is not None and regular.id == entities[name].id, link_text
+            assert bulk is not None and bulk.id == entities[name].id, link_text
