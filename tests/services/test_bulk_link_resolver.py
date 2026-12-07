@@ -783,9 +783,10 @@ def test_project_entity_index_reaches_old_workspace_rows_after_the_current_forms
         )
 
     assert resolve("tasks/bug-fix").entity is entities["old"]
-    assert resolve(f"{test_project.permalink}/tasks/bug-fix").entity is entities["old"]
     assert resolve("threads/fix.py").entity is entities["old suffixed"]
-    assert resolve(f"{test_project.permalink}/threads/fix.py").entity is entities["old suffixed"]
+    # Qualified by the project: the reading below the prefix supplies the old form (the
+    # resolver retries it), so this reading alone finds nothing (#1629).
+    assert resolve(f"{test_project.permalink}/tasks/bug-fix").entity is None
     # Both forms exist: the one the first candidates name wins when it is stored that way.
     if include_project:
         assert resolve("tasks/x").entity is entities["current"]

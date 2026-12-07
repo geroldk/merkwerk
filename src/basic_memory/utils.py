@@ -567,14 +567,14 @@ def _file_suffixed_permalink_spellings(exact_path: str) -> list[str]:
     return list(dict.fromkeys([exact_path, generate_permalink(exact_path, split_extension=False)]))
 
 
-def _file_suffixed_routed_permalinks(
+def build_permalink_candidates_after_file_paths(
     identifier: Union[Path, str, PathLike],
     project_permalink: Optional[str],
     include_project: bool = True,
     *,
     workspace_permalink: Optional[str] = None,
 ) -> list[str]:
-    """Return the routed permalinks a file-suffixed identifier may still name (#1629).
+    """Return the routed permalinks a file-suffixed identifier may still name.
 
     `build_permalink_resolution_candidates` keeps `threads/fix.py` as written and adds no
     workspace or project route, so a resource `notes/foo.txt` is not shadowed by a note
@@ -636,26 +636,38 @@ def build_legacy_workspace_permalink_candidates(
     *,
     workspace_permalink: Optional[str] = None,
 ) -> list[str]:
-    """Return the `personal/<project>/…` forms of an identifier, for a host with no workspace.
+    """Return the `personal/<project>/…` forms of a project-relative identifier.
 
     A workspace-less install still holds notes whose permalinks were written under the
     Cloud personal workspace. Their stored permalink is the complete form, and no spelling
-    below it equals that row, so a short identifier, or one qualified by the project
-    alone, never reaches such a note. Only the lookup is widened: no new permalink is
-    ever built this way, and a workspace that is set routes as it always did.
+    below it equals that row, so a short identifier never reaches such a note.
+
+    Every resolver tries this list last: after its exact permalinks, titles, file paths and
+    file-path aliases, and never for a title several notes share (#1148). Only a miss can
+    turn into a hit this way. The list is empty when:
+    - a workspace is set, which routes as it always did;
+    - the identifier names the project or already starts with its prefix: the reading
+      below the prefix, which is tried next, supplies the form after its own exact lookups
+      (#1629);
+    - the project is called like the workspace, because `personal/personal/x` is then the
+      permalink of a folder note (#2024).
     """
     if workspace_permalink or not project_permalink:
         return []
     exact_path = normalize_project_reference(str(identifier)).strip("/")
-    # The project's own name names the project, not a note inside it.
-    if not exact_path or generate_permalink(exact_path) == generate_permalink(project_permalink):
+    normalized_project = generate_permalink(project_permalink)
+    if (
+        not exact_path
+        or normalized_project == LEGACY_CLOUD_WORKSPACE
+        or own_project_remainder(exact_path, project_permalink) is not None
+        or generate_permalink(exact_path) == normalized_project
+    ):
         return []
     spellings = (
         _file_suffixed_permalink_spellings(exact_path)
         if has_non_markdown_file_extension(exact_path)
         else list(dict.fromkeys([exact_path, generate_permalink(exact_path).strip("/")]))
     )
-    normalized_project = generate_permalink(project_permalink)
     forms = (
         build_qualified_permalink_reference(
             normalized_project, spelling, workspace_permalink=LEGACY_CLOUD_WORKSPACE
@@ -663,33 +675,8 @@ def build_legacy_workspace_permalink_candidates(
         for spelling in spellings
         if spelling
     )
-    # The caller's own spellings are the first candidates already, so an identifier that
-    # is complete as written adds nothing here.
+    # An identifier that is complete as written is among the first candidates already.
     return [form for form in dict.fromkeys(forms) if form not in spellings]
-
-
-def build_permalink_candidates_after_file_paths(
-    identifier: Union[Path, str, PathLike],
-    project_permalink: Optional[str],
-    include_project: bool = True,
-    *,
-    workspace_permalink: Optional[str] = None,
-) -> list[str]:
-    """Return the permalinks an identifier may still name after its exact file paths.
-
-    Every resolver tries this list at the same point: after its exact file-path lookups
-    and before forgiving aliases, never for a title several notes share (#1148), and
-    never while a file is spelled like the identifier. It holds the routed forms of a
-    file-suffixed identifier (#1629) and, on a host with no workspace, the `personal/…`
-    forms of rows that the Cloud workspace once wrote.
-    """
-    routed = _file_suffixed_routed_permalinks(
-        identifier, project_permalink, include_project, workspace_permalink=workspace_permalink
-    )
-    legacy = build_legacy_workspace_permalink_candidates(
-        identifier, project_permalink, workspace_permalink=workspace_permalink
-    )
-    return [*routed, *(form for form in legacy if form not in routed)]
 
 
 def setup_logging(

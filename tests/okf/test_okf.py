@@ -592,6 +592,25 @@ def test_file_suffixed_permalinks_link_after_exact_file_paths():
     ) in source
 
 
+def test_old_workspace_permalinks_link_last_and_never_past_a_shared_title():
+    """Notes with a `personal/<project>/…` permalink link by the short form, as in the graph."""
+    snapshot = ExportSnapshot(
+        "p",
+        (
+            ExportFile(
+                "a/Bug fix.md", b"---\ntitle: Bug fix\npermalink: personal/p/tasks/bug-fix\n---\n"
+            ),
+            ExportFile("one.md", b"---\ntitle: Dup\npermalink: p/dup\n---\n"),
+            ExportFile("two.md", b"---\ntitle: Dup\npermalink: personal/p/dup\n---\n"),
+            ExportFile("source.md", b"[[tasks/bug-fix]] [[Dup]] [[tasks/none]]"),
+        ),
+    )
+    source = next(file.content for file in render_bundle(snapshot) if file.path == "source.md")
+    assert b"[tasks/bug-fix](/a/Bug%20fix.md)" in source
+    assert b"[Dup](/Dup)" in source
+    assert b"[tasks/none](/tasks/none)" in source
+
+
 def test_file_suffixed_spelling_of_a_resource_stays_broken_like_the_graph():
     """`[[notes/Foo.txt]]` names the resource in another spelling, never the note (#1629)."""
     snapshot = ExportSnapshot(

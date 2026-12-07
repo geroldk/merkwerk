@@ -104,6 +104,38 @@ async def test_edit_move_and_delete_name_the_note_by_its_short_permalink(client,
 
 
 @pytest.mark.asyncio
+async def test_delete_names_the_old_workspace_note_by_its_short_permalink(client, test_project):
+    project = test_project.name
+    permalink = f"personal/{test_project.permalink}/tasks/bug-fix"
+    await write_old_note(project, permalink, "projekte/aufgaben/Bug fix.md")
+
+    deleted = await bm_delete(identifier="tasks/bug-fix", project=project, output_format="json")
+    assert isinstance(deleted, dict)
+    assert deleted["file_path"].endswith("projekte/aufgaben/Bug fix.md")
+
+
+@pytest.mark.asyncio
+async def test_a_qualified_identifier_with_a_project_id_keeps_the_file_path_note(
+    client, test_project
+):
+    """With the project given as UUID the prefix reaches the resolver unstripped: the note
+    whose file is `tasks/x.md` still wins over another note's old workspace permalink."""
+    project = test_project.external_id
+    prefix = test_project.permalink
+    await bm_write(
+        identifier="tasks/x.md",
+        content="---\npermalink: custom-x\n---\n# A\n\nfile note",
+        project=project,
+        output_format="json",
+    )
+    await write_old_note(project, f"personal/{prefix}/tasks/x", "archive/b.md")
+
+    for identifier in ("tasks/x", f"{prefix}/tasks/x"):
+        payload = await read_json(identifier, project)
+        assert payload["file_path"] == "tasks/x.md", identifier
+
+
+@pytest.mark.asyncio
 async def test_writing_a_short_path_does_not_overwrite_the_old_workspace_note(client, test_project):
     """`bm_write` picks the owner of a path from other candidates; the old form stays out."""
     project = test_project.name

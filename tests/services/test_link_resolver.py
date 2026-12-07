@@ -1743,3 +1743,84 @@ async def test_old_workspace_rows_of_another_project_stay_unreachable(
 
     assert await link_resolver.resolve_entity("tasks/x", strict=True) is None
     assert await link_resolver.resolve_entity("other-project/tasks/x", strict=True) is None
+
+
+@pytest.mark.asyncio
+async def test_a_qualified_identifier_keeps_the_resource_ahead_of_the_old_workspace_form(
+    entity_repository, session_maker, link_resolver, project_prefix
+):
+    """`<project>/notes/foo.txt` reads the resource below the prefix first (#1629)."""
+    resource, _note = await add_entities(
+        entity_repository,
+        session_maker,
+        [
+            ("foo.txt", "notes/foo.txt", None),
+            ("Foo note", "archive/Foo note.txt.md", f"personal/{project_prefix}/notes/foo.txt"),
+        ],
+    )
+
+    for identifier in ("notes/foo.txt", f"{project_prefix}/notes/foo.txt"):
+        for kwargs in ({"strict": True}, {}):
+            entity = await link_resolver.resolve_link(identifier, **kwargs)
+            assert entity is not None and entity.id == resource.id, (identifier, kwargs)
+        entity = await link_resolver.resolve_entity(identifier, strict=True)
+        assert entity is not None and entity.id == resource.id, identifier
+
+
+@pytest.mark.asyncio
+async def test_a_file_path_beats_the_old_workspace_form_short_or_qualified(
+    entity_repository, session_maker, link_resolver, project_prefix
+):
+    """A file named `tasks/x.md` keeps `tasks/x` and `<project>/tasks/x`, also for a delete."""
+    file_note, _old = await add_entities(
+        entity_repository,
+        session_maker,
+        [
+            ("A", "tasks/x.md", "custom-x"),
+            ("B", "archive/b.md", f"personal/{project_prefix}/tasks/x"),
+        ],
+    )
+
+    for identifier in ("tasks/x", f"{project_prefix}/tasks/x"):
+        entity = await link_resolver.resolve_entity(identifier, strict=True)
+        assert entity is not None and entity.id == file_note.id, identifier
+
+
+@pytest.mark.asyncio
+async def test_a_qualified_shared_title_stays_ambiguous_past_the_old_workspace_form(
+    entity_repository, session_maker, link_resolver, project_prefix
+):
+    """Two notes share the title; one owns the old form: no silent pick, short or qualified."""
+    from basic_memory.services.exceptions import AmbiguousIdentifierError
+
+    await add_entities(
+        entity_repository,
+        session_maker,
+        [
+            ("Some Title", "folder/a.md", f"{project_prefix}/folder/a"),
+            ("Some Title", "root/some.md", f"personal/{project_prefix}/some-title"),
+        ],
+    )
+
+    for identifier in ("Some Title", f"{project_prefix}/Some Title"):
+        with pytest.raises(AmbiguousIdentifierError):
+            await link_resolver.resolve_entity(identifier, strict=True)
+
+
+@pytest.mark.asyncio
+async def test_a_forgiving_file_alias_beats_the_old_workspace_form(
+    entity_repository, session_maker, link_resolver, project_prefix
+):
+    """The old form is the last exact reading: `tasks/x-y` still names the file `tasks/X_Y.md`."""
+    aliased, _old = await add_entities(
+        entity_repository,
+        session_maker,
+        [
+            ("A", "tasks/X_Y.md", "custom-a"),
+            ("B", "archive/b.md", f"personal/{project_prefix}/tasks/x-y"),
+        ],
+    )
+
+    for identifier in ("tasks/x-y", "tasks/x_y", f"{project_prefix}/tasks/x-y"):
+        entity = await link_resolver.resolve_entity(identifier, strict=True)
+        assert entity is not None and entity.id == aliased.id, identifier

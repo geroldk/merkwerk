@@ -26,6 +26,7 @@ from basic_memory.services.bulk_link_resolver import RelationTargetReference
 from basic_memory.services.link_resolver import normalize_link_text
 from basic_memory.utils import (
     build_file_path_permalink,
+    build_legacy_workspace_permalink_candidates,
     build_permalink_candidates_after_file_paths,
     build_permalink_resolution_candidates,
     generate_permalink,
@@ -242,6 +243,17 @@ def convert_wikilinks(
             matches = path_aliases.get(file_path_alias(path), [])
             if len(matches) == 1:
                 resolved = matches[0]
+        # The last exact reading, as the graph has it: the `personal/<project>/…` forms of
+        # notes the Cloud personal workspace wrote, never past a title several notes share.
+        if not rooted and resolved is None and permalinks and target not in ambiguous_aliases:
+            resolved = next(
+                (
+                    permalinks[name]
+                    for name in build_legacy_workspace_permalink_candidates(target, project)
+                    if name in permalinks
+                ),
+                None,
+            )
         # A missing target stays a broken link, not a guessed edge to another concept.
         # Rooted links already name exact portable file paths; never infer an extension.
         href = target if rooted else "/" + (resolved or target or source)

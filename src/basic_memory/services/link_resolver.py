@@ -18,6 +18,7 @@ from basic_memory.repository.search_repository import create_search_repository
 from basic_memory.schemas.search import SearchQuery, SearchItemType
 from basic_memory.services.search_service import SearchService
 from basic_memory.utils import (
+    build_legacy_workspace_permalink_candidates,
     build_permalink_candidates_after_file_paths,
     build_permalink_resolution_candidates,
     generate_permalink,
@@ -610,6 +611,25 @@ class LinkResolver:
             if alias_path:
                 logger.debug(f"Found entity by unique file path alias: {alias_path.file_path}")
                 return alias_path
+
+        # Trigger: nothing matched, and the host has no workspace.
+        # Why: notes the Cloud personal workspace wrote keep `personal/<project>/…` as their
+        #   stored permalink, which no shorter spelling equals. As the last exact reading it
+        #   can only turn a miss into a hit: every permalink, title, file path and alias
+        #   keeps its meaning, and a title several notes share stays ambiguous (#1148).
+        # Outcome: the short identifier names the old-workspace note.
+        if not ambiguous_title_candidates:
+            for candidate_permalink in build_legacy_workspace_permalink_candidates(
+                clean_text, project_permalink, workspace_permalink=workspace_permalink
+            ):
+                entity = await entity_repository.get_by_permalink(
+                    session,
+                    candidate_permalink,
+                    load_relations=load_relations,
+                )
+                if entity:
+                    logger.debug(f"Found old workspace permalink: {entity.permalink}")
+                    return entity
 
         # No exact permalink or file path matched. If the only thing that matched was a title
         # shared by several notes under a strict resolve, refuse to guess (#1148).
