@@ -617,6 +617,38 @@ class GitProjectRepository:
         if commands:
             self._git("update-ref", "--stdin", input_bytes=commands.encode("ascii"))
 
+    def remove_incoming_refs(self, keep_commit: str | None) -> int:
+        """Drop the private incoming refs that no sync step reads any more; return how many.
+
+        Every sync attempt fetches the peer's branch into `refs/bm/incoming/<attempt>`, and
+        publication and the merge check read it only within that attempt. What outlives it
+        is a peer commit that main does not hold yet: `keep_commit`, the observed remote tip
+        of a diverged or unreviewed history, which the status and the review package name.
+        One ref keeps it reachable; a published commit needs no ref.
+        """
+        refs = self._git(
+            "for-each-ref", "--format=%(refname) %(objectname)", "refs/bm/incoming/"
+        ).decode()
+        found = sorted(line.split() for line in refs.splitlines())
+        retained: str | None = None
+        if keep_commit is not None:
+            _require_commit_id(keep_commit)
+            if not self.is_ancestor(keep_commit, self.head()):
+                retained = next(
+                    (reference for reference, commit_id in found if commit_id == keep_commit),
+                    None,
+                )
+        commands = "".join(
+            f"delete {reference} {commit_id}\n"
+            for reference, commit_id in found
+            if reference != retained
+        )
+        if commands:
+            # One transaction: all of them go, or none if a ref moved meanwhile. `--no-deref`
+            # deletes a symbolic ref itself, never the branch it points to.
+            self._git("update-ref", "--no-deref", "--stdin", input_bytes=commands.encode())
+        return sum(1 for reference, _ in found if reference != retained)
+
     def _read_snapshot(self, commit_id: str) -> GitSnapshot:
         tree = self._git("ls-tree", "-r", "-z", "--full-tree", commit_id)
         entries: list[tuple[str, str]] = []
